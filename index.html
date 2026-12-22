@@ -1164,19 +1164,20 @@ authScreenMode=mode;
 const screen=$('#auth-screen');if(!screen)return;
 $('#app-shell').hidden=true;screen.hidden=false;
 const registering=mode==='register';
-screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">GESTION D’ENTREPRISE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">${registering?'NOUVEAU COMPTE':'ESPACE MEMBRE'}</span><h2>${registering?'Créer le compte admin':'Bon retour'}</h2><p class="auth-description">${registering?'Inscrivez-vous, puis renseignez les coordonnées de votre entreprise pour devenir son admin.':'Connectez-vous avec les identifiants fournis par l’admin de votre entreprise.'}</p></div><form id="auth-form"><label for="auth-email">Adresse e-mail individuelle</label><input id="auth-email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.com" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" placeholder="8 caractères minimum" minlength="8" required>${registering?'<small class="auth-hint">Aucun courriel de confirmation ne sera envoyé.</small>':''}<button class="b p" type="submit">${registering?'Créer mon compte admin':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà un compte ? Se connecter':'Créer le compte de l’admin'}</button></div>`;
+screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">GESTION D’ENTREPRISE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">${registering?'NOUVEAU COMPTE':'ESPACE MEMBRE'}</span><h2>${registering?'Créer le compte admin':'Bon retour'}</h2><p class="auth-description">${registering?'Créez le compte de l’admin et indiquez le nom de votre entreprise. Un e-mail de confirmation sera envoyé à cette adresse.':'Connectez-vous avec les identifiants fournis par l’admin de votre entreprise.'}</p></div><form id="auth-form">${registering?'<label for="auth-company-name">Nom de l’entreprise</label><input id="auth-company-name" name="companyName" maxlength="120" autocomplete="organization" required>':''}<label for="auth-email">Adresse e-mail individuelle</label><input id="auth-email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.com" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" placeholder="8 caractères minimum" minlength="8" required>${registering?'<small class="auth-hint">Seul l’admin reçoit un e-mail de confirmation. Les comptes collaborateurs seront créés sans e-mail.</small>':''}<button class="b p" type="submit">${registering?'Créer le compte admin':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà un compte ? Se connecter':'Créer le compte de l’admin'}</button></div>`;
 const form=$('#auth-form'),messageNode=$('#auth-message');
 if(message)messageNode.textContent=message;
 $('#auth-switch').addEventListener('click',()=>renderAuth(registering?'login':'register'));
 form.addEventListener('submit',async event=>{
-event.preventDefault();const button=form.querySelector('button[type="submit"]'),email=form.elements.email.value.trim().toLowerCase(),password=form.elements.password.value;
+event.preventDefault();const button=form.querySelector('button[type="submit"]'),email=form.elements.email.value.trim().toLowerCase(),password=form.elements.password.value,companyName=registering?form.elements.companyName.value.trim():'';
 if(password.length<8){messageNode.textContent='Le mot de passe doit contenir au moins 8 caractères.';return}
+if(registering&&(!companyName||companyName.length>120)){messageNode.textContent='Saisissez un nom d’entreprise valide.';return}
 button.disabled=true;messageNode.textContent='';authFlowPending=true;
 let sessionCreated=false;
 try{
-const result=registering?await cloudClient.auth.signUp({email,password}):await cloudClient.auth.signInWithPassword({email,password});
+const result=registering?await cloudClient.auth.signUp({email,password,options:{data:{company_name:companyName}}}):await cloudClient.auth.signInWithPassword({email,password});
 if(result.error)throw result.error;
-if(registering&&!result.data.session){messageNode.textContent='Supabase exige encore une confirmation par e-mail. Désactivez « Confirm email » dans Supabase Auth, puis supprimez ce compte non confirmé dans Authentication > Users avant de recommencer.';return}
+if(registering&&!result.data.session){authFlowPending=false;renderAuth('login',`Compte créé. Confirmez votre adresse avec le lien envoyé à ${email}, puis connectez-vous pour créer l’espace de votre entreprise.`);return}
 sessionCreated=Boolean(result.data.session);
 authFlowPending=false;
 await activateUser(result.data.user);
@@ -1195,14 +1196,15 @@ finally{authFlowPending=false;button.disabled=false}
 
 function renderWorkspaceSetup(user,message=''){
 const screen=$('#auth-screen');$('#app-shell').hidden=true;screen.hidden=false;
-screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">CONFIGURATION INITIALE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">VOTRE ENTREPRISE</span><h2>Créer votre espace</h2><p class="auth-description">Renseignez le nom et l’adresse de contact de l’entreprise. Votre compte deviendra son compte admin.</p></div><form id="workspace-create-form"><label for="workspace-name">Nom de l’entreprise</label><input id="workspace-name" name="name" maxlength="120" placeholder="Nom de votre entreprise" required><label for="workspace-company-email">E-mail de contact de l’entreprise</label><input id="workspace-company-email" name="companyEmail" type="email" placeholder="contact@entreprise.com" required><label for="workspace-setup-code">Code sécurisé de configuration initiale</label><input id="workspace-setup-code" name="setupCode" type="password" autocomplete="off" minlength="32" required><small class="auth-hint">Ce code doit être configuré dans Supabase et ne doit pas être partagé ni publié.</small><button class="b p" type="submit">Créer l’entreprise</button></form><p id="workspace-message" class="auth-error" role="alert">${esc(message)}</p><button class="auth-switch" id="workspace-logout" type="button">Se déconnecter</button></div>`;
+const suggestedName=user.user_metadata&&typeof user.user_metadata.company_name==='string'?user.user_metadata.company_name:'';
+screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">VOTRE ENTREPRISE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">CONFIGURATION</span><h2>Créer l’espace entreprise</h2><p class="auth-description">Votre adresse est confirmée. Cet espace sera privé à votre entreprise et accessible à vos collaborateurs.</p></div><form id="workspace-create-form"><label for="workspace-name">Nom de l’entreprise</label><input id="workspace-name" name="name" maxlength="120" value="${esc(suggestedName)}" required><p class="auth-hint">Compte admin : ${esc(user.email||'')}</p><button class="b p" type="submit">Créer mon entreprise</button></form><p id="workspace-message" class="auth-error" role="alert">${esc(message)}</p><button class="auth-switch" id="workspace-logout" type="button">Se déconnecter</button></div>`;
 const form=$('#workspace-create-form'),messageNode=$('#workspace-message');
 form.addEventListener('submit',async event=>{
-event.preventDefault();const button=form.querySelector('button[type="submit"]'),name=form.elements.name.value.trim(),companyEmail=form.elements.companyEmail.value.trim().toLowerCase(),setupCode=form.elements.setupCode.value;
-if(!name||!companyEmail||setupCode.length<32){messageNode.textContent='Saisissez le nom et l’adresse e-mail de l’entreprise ainsi qu’un code sécurisé valide (32 caractères minimum).';return}
+event.preventDefault();const button=form.querySelector('button[type="submit"]'),name=form.elements.name.value.trim();
+if(!name||name.length>120){messageNode.textContent='Saisissez un nom d’entreprise valide.';return}
 button.disabled=true;messageNode.textContent='';authFlowPending=true;
 try{
-const{error}=await cloudClient.functions.invoke('manage-member',{body:{action:'create-company',name,companyEmail,setupCode}});
+const{error}=await cloudClient.functions.invoke('manage-member',{body:{action:'create-company',name}});
 if(error)throw error;
 authFlowPending=false;await activateUser(user);
 }catch(error){authFlowPending=false;messageNode.textContent=await functionErrorMessage(error)}
@@ -1237,6 +1239,7 @@ currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';
 const{data:setupStatus,error:setupStatusError}=await cloudClient.functions.invoke('manage-member',{body:{action:'setup-status'}});
 if(setupStatusError){renderAuth('login','Impossible de vérifier la configuration de l’entreprise : '+(await functionErrorMessage(setupStatusError)));return}
 if(setupStatus&&setupStatus.canCreateCompany===true)renderWorkspaceSetup(user);
+else if(setupStatus&&setupStatus.emailConfirmed===false)renderAuth('login','Confirmez votre adresse e-mail à partir du message reçu, puis reconnectez-vous.');
 else renderAuth('login','Ce compte n’est pas attribué à l’entreprise. Demandez à l’admin de créer votre compte.');
 return;
 }
@@ -1268,7 +1271,7 @@ const url=window.NEXUS_SUPABASE_URL,key=window.NEXUS_SUPABASE_ANON_KEY;
 if(!url||!key||url.includes('YOUR-PROJECT')||key.includes('YOUR-ANON-KEY'))return showConfigurationError('Supabase n’est pas encore configuré.');
 if(!window.supabase||typeof window.supabase.createClient!=='function')return showConfigurationError('La bibliothèque Supabase ne peut pas être chargée. Vérifiez votre connexion Internet.');
 try{cloudClient=window.supabase.createClient(url,key)}catch(error){return showConfigurationError('La configuration Supabase est invalide : '+error.message)}
-cloudClient.auth.onAuthStateChange((_event,session)=>{setTimeout(()=>{if(session){if(!authFlowPending)activateUser(session.user)}else{activeUser=null;currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';readyUserId=null;appReady=false;authFlowPending=false;syncStatus='idle';legacyImportAllowed=false;db=null;$('#app-shell').hidden=true;renderAuth('login')}},0)});
+cloudClient.auth.onAuthStateChange((_event,session)=>{setTimeout(()=>{if(session){if(!authFlowPending)activateUser(session.user)}else if(activeUser){activeUser=null;currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';readyUserId=null;appReady=false;authFlowPending=false;syncStatus='idle';legacyImportAllowed=false;db=null;$('#app-shell').hidden=true;renderAuth('login')}},0)});
 cloudClient.auth.getSession().then(({data,error})=>{
 if(error){renderAuth('login','Erreur de session : '+error.message);return}
 if(data.session)activateUser(data.session.user);else renderAuth('login');
