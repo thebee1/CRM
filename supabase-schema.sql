@@ -24,7 +24,7 @@ create table public.erp_workspaces (
   name text not null check (char_length(name) between 1 and 120),
   company_email text not null check (strpos(company_email, '@') > 1),
   payload jsonb not null default '{}'::jsonb check (jsonb_typeof(payload) = 'object'),
-  created_by uuid not null references auth.users (id) on delete restrict,
+  created_by uuid not null unique references auth.users (id) on delete restrict,
   updated_at timestamptz not null default now()
 );
 
@@ -36,7 +36,7 @@ create table public.erp_memberships (
   created_at timestamptz not null default now()
 );
 
-create unique index erp_single_company on public.erp_workspaces ((true));
+create index erp_memberships_workspace_id_idx on public.erp_memberships (workspace_id);
 create unique index erp_memberships_email_unique on public.erp_memberships (lower(email));
 
 alter table public.erp_workspaces enable row level security;
