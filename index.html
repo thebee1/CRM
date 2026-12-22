@@ -452,7 +452,8 @@ const MODULES=[
 {k:'billing',l:'Facturation',s:'Devis et factures'},{k:'stock',l:'Stock',s:'Produits et mouvements'},
 {k:'hr',l:'Ressources humaines',s:'Employés et congés'},{k:'acc',l:'Comptabilité',s:'Écritures'},
 {k:'projects',l:'Projets',s:'Projets et tâches'},{k:'docs',l:'Documents',s:'Bibliothèque'},
-{k:'chat',l:'Communication',s:'Messages internes'},{k:'admin',l:'Administration',s:'Réglages et gestion'}];
+{k:'chat',l:'Communication',s:'Messages internes'},{k:'account',l:'Mon compte',s:'Identifiants personnels'},
+{k:'admin',l:'Administration',s:'Réglages et gestion'}];
 const STAGES=['nouveau','qualifié','proposition','négociation','gagné','perdu'];
 const COLS=['contacts','quotes','invoices','products','movements','employees','leaves','projects','tasks','docs','messages','entries','logs'];
 const CURRENCIES=[{code:'XOF',label:'Franc CFA BCEAO (FCFA)'},{code:'XAF',label:'Franc CFA BEAC (FCFA)'},{code:'EUR',label:'Euro (EUR)'},{code:'USD',label:'Dollar américain (USD)'},{code:'GNF',label:'Franc guinéen (GNF)'}];
@@ -477,7 +478,6 @@ const sortBy=(a,k,d=1)=>[...a].sort((x,y)=>(x[k]>y[k]?1:x[k]<y[k]?-1:0)*d);
 const filterBy=(a,fn)=>a.filter(fn);
 const sum=(a,k)=>a.reduce((s,r)=>s+(+r[k]||0),0);
 const r2=n=>Math.round(n*100)/100;
-const hashInviteCode=async code=>Array.from(new Uint8Array(await window.crypto.subtle.digest('SHA-256',new TextEncoder().encode(code.trim().toLowerCase()))),value=>value.toString(16).padStart(2,'0')).join('');
 const badge=(t,c)=>`<span class="badge ${c||COLOR[t]||''}">${esc(t)}</span>`;
 const bar=p=>`<div class="tr"><i style="width:${Math.max(0,Math.min(100,+p||0))}%"></i></div>`;
 const kpi=(l,v,c)=>`<div class="card kpi"><span>${esc(l)}</span><b${c?` style="color:var(--${c})"`:''}>${esc(v)}</b></div>`;
@@ -489,6 +489,14 @@ let count=0;
 for(let time=start;time<=end;time+=864e5){const weekday=new Date(time).getUTCDay();if(weekday!==0&&weekday!==6)count++}
 return count};
 function notify(msg){const t=document.createElement('div');t.className='toast';t.setAttribute('role','status');t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),3500)}
+async function functionErrorMessage(error){
+const response=error&&error.context;
+if(response&&typeof response.json==='function'){
+try{const body=await response.json();if(body&&typeof body.error==='string')return body.error}
+catch(parseError){return(error.message||'La fonction serveur a renvoyé une réponse invalide.')+' · '+parseError.message}
+}
+return error&&error.message?error.message:'La fonction serveur a échoué sans fournir de détail.';
+}
 function setTheme(theme,persist=false){document.documentElement.dataset.theme=theme;if(persist)try{localStorage.setItem(THEME_KEY,theme)}catch(e){notify('Le thème est appliqué, mais sa préférence n’a pas pu être sauvegardée.')}}
 try{const savedTheme=localStorage.getItem(THEME_KEY);if(savedTheme==='light'||savedTheme==='dark')setTheme(savedTheme)}catch(e){notify('La préférence de thème n’a pas pu être lue.')}
 let appFontSize=12;
@@ -634,25 +642,26 @@ A.setAdminTheme=theme=>{if(theme!=='light'&&theme!=='dark')return notify('Thème
 A.setAppFontSize=(value,persist=false)=>{if(!setAppFontSize(value,persist))return;const output=$('#admin-font-size-value');if(output)output.textContent=appFontSize+' px'};
 A.setCurrency=currency=>{if(!CURRENCIES.some(c=>c.code===currency))return notify('Devise non reconnue.');appCurrency=currency;db.meta.currency=currency;save();render();notify('Devise de l’application : '+currencyLabel())};
 A.logout=async()=>{try{const{error}=await cloudClient.auth.signOut();if(error)notify('Déconnexion impossible : '+error.message)}catch(error){notify('Déconnexion impossible : '+error.message)}};
-A.createMemberInvite=async form=>{
-if(membershipRole!=='admin')return notify('Seul l’admin de l’entreprise peut attribuer des comptes.');
-const email=form.elements.email.value.trim().toLowerCase(),message=$('#team-admin-message'),output=$('#member-invitation-output');
+A.createMemberAccount=async form=>{
+if(membershipRole!=='admin')return notify('Seul l’admin de l’entreprise peut créer des comptes.');
+const email=form.elements.email.value.trim().toLowerCase(),message=$('#team-admin-message'),output=$('#member-account-output'),button=form.querySelector('button[type="submit"]');
 if(!email){message.textContent='Saisissez l’adresse e-mail individuelle du membre.';return}
-const bytes=new Uint8Array(16);window.crypto.getRandomValues(bytes);
-const code=Array.from(bytes,value=>value.toString(16).padStart(2,'0')).join('');
-message.textContent='';output.innerHTML='';
+button.disabled=true;message.textContent='';output.innerHTML='';
 try{
-const codeHash=await hashInviteCode(code),{error}=await cloudClient.rpc('create_erp_member_invite',{p_email:email,p_code_hash:codeHash});if(error)throw error;
+const{data,error}=await cloudClient.functions.invoke('manage-member',{body:{action:'create',email}});
+if(error)throw error;
+if(!data||typeof data.temporaryPassword!=='string')throw new Error('Le serveur n’a pas renvoyé le mot de passe temporaire.');
 form.reset();
-output.innerHTML=`<div class="auth-notice"><b>Compte attribué à ${esc(email)}</b><p>Transmettez ce code au membre. Il expire dans 7 jours et aucun e-mail n’est envoyé.</p><code>${esc(code)}</code> <button type="button" class="b" data-copy-member-code>Copier</button></div>`;
-const copyButton=output.querySelector('[data-copy-member-code]');
-copyButton.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(code);notify('Code copié.')}catch(error){notify('Copie impossible : sélectionnez le code affiché pour le copier.')}});
-}catch(error){message.textContent='Attribution impossible : '+(error.message||'erreur inconnue')}
+output.innerHTML=`<div class="auth-notice"><b>Compte créé pour ${esc(data.email||email)}</b><p>Communiquez ces identifiants au membre par un canal sûr. Le mot de passe temporaire ne sera plus affiché après fermeture de cet écran.</p><p><b>E-mail :</b> <code>${esc(data.email||email)}</code><br><b>Mot de passe temporaire :</b> <code>${esc(data.temporaryPassword)}</code></p><button type="button" class="b" data-copy-member-credentials>Copier les identifiants</button></div>`;
+const copyButton=output.querySelector('[data-copy-member-credentials]');
+copyButton.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(`E-mail : ${data.email||email}\nMot de passe temporaire : ${data.temporaryPassword}`);notify('Identifiants copiés.')}catch(error){notify('Copie impossible : sélectionnez les identifiants affichés pour les copier.')}});
+}catch(error){message.textContent='Création impossible : '+(await functionErrorMessage(error))}
+finally{button.disabled=false}
 };
 A.bindAdmin=()=>{
 if(membershipRole!=='admin')return;
-const inviteForm=$('#member-invite-form');
-if(inviteForm)inviteForm.addEventListener('submit',event=>{event.preventDefault();A.createMemberInvite(inviteForm)});
+const memberForm=$('#member-create-form');
+if(memberForm)memberForm.addEventListener('submit',event=>{event.preventDefault();A.createMemberAccount(memberForm)});
 const companyForm=$('#company-email-form');
 if(companyForm)companyForm.addEventListener('submit',async event=>{
 event.preventDefault();const message=$('#company-email-message'),email=companyForm.elements.email.value.trim().toLowerCase(),button=companyForm.querySelector('button');
@@ -663,6 +672,18 @@ finally{button.disabled=false}
 });
 const list=$('#team-members-list');
 if(list)list.addEventListener('click',event=>{const button=event.target.closest('[data-remove-member]');if(button)A.removeMember(button.dataset.removeMember)});
+};
+A.bindAccount=()=>{
+const form=$('#account-password-form');if(!form)return;
+form.addEventListener('submit',async event=>{
+event.preventDefault();const password=form.elements.newPassword.value,confirmation=form.elements.confirmPassword.value,message=$('#account-password-message'),button=form.querySelector('button[type="submit"]');
+if(password.length<12){message.textContent='Choisissez un mot de passe d’au moins 12 caractères.';return}
+if(password!==confirmation){message.textContent='Les deux mots de passe ne correspondent pas.';return}
+button.disabled=true;message.textContent='';
+try{const{error}=await cloudClient.auth.updateUser({password});if(error)throw error;form.reset();message.textContent='Mot de passe modifié.'}
+catch(error){message.textContent='Modification impossible : '+(error.message||'erreur inconnue')}
+finally{button.disabled=false}
+});
 };
 A.loadMembers=async()=>{
 if(membershipRole!=='admin')return;
@@ -675,8 +696,8 @@ list.innerHTML=data.map(member=>`<div class="team-member"><span><b>${esc(member.
 };
 A.removeMember=async memberId=>{
 if(membershipRole!=='admin'||!window.confirm('Retirer ce membre de l’entreprise ?'))return;
-try{const{error}=await cloudClient.rpc('remove_erp_member',{p_member_id:memberId});if(error)throw error;notify('Accès du membre retiré.');await A.loadMembers()}
-catch(error){notify('Suppression impossible : '+(error.message||'erreur inconnue'))}
+try{const{error}=await cloudClient.functions.invoke('manage-member',{body:{action:'remove',memberId}});if(error)throw error;notify('Compte du membre supprimé.');await A.loadMembers()}
+catch(error){notify('Suppression impossible : '+(await functionErrorMessage(error)))}
 };
 A.quickAdd=()=>{if(currentRoute==='admin'){modal('Ajouter un élément',`<p class="mu">Choisissez le type d’élément à créer.</p><div class="admin-actions">${btn('Contact',`A.closeQuickAddAndEdit('contacts')`,'p')}${btn('Produit',`A.closeQuickAddAndEdit('products')`)}${btn('Employé',`A.closeQuickAddAndEdit('employees')`)}${btn('Projet',`A.closeQuickAddAndEdit('projects')`)}${btn('Tâche',`A.closeQuickAddAndEdit('tasks')`)}${btn('Écriture',`A.closeQuickAddAndEdit('entries')`)}${btn('Document',`A.closeQuickAddAndEdit('docs')`)}${btn('Devis',`A.closeQuickAddAndEditDoc('quotes')`)}${btn('Facture',`A.closeQuickAddAndEditDoc('invoices')`)}</div>`,null,true);return}
 if(currentRoute==='crm')return A.edit('contacts');if(currentRoute==='billing')return A.docEdit(ui.tab==='quotes'?'quotes':'invoices');if(currentRoute==='stock')return A.edit(ui.tab==='movements'?'movements':'products');if(currentRoute==='hr')return A.edit(ui.tab==='leaves'?'leaves':'employees');if(currentRoute==='acc')return A.edit('entries');if(currentRoute==='projects')return A.edit((ui.tab||'projects')==='projects'?'projects':'tasks');if(currentRoute==='docs')return A.edit('docs');if(currentRoute==='chat')return $('#mt')&&$('#mt').focus();A.edit('contacts')};
@@ -1128,54 +1149,66 @@ return head('Administration','Réglages de l’application et gestion des donné
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">FINANCE</span><h3>Devise de l’application</h3></div></div><p class="admin-description">La devise choisie s’applique à tous les montants affichés. Les valeurs existantes ne sont pas converties.</p><label for="admin-currency">Devise</label><select id="admin-currency" aria-label="Devise de l’application" onchange="A.setCurrency(this.value)">${CURRENCIES.map(c=>`<option value="${c.code}"${c.code===appCurrency?' selected':''}>${esc(c.label)}</option>`).join('')}</select></section>
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">OUTILS</span><h3>Actions rapides</h3></div></div><p class="admin-description">Accédez aux fonctions principales depuis l’administration.</p><div class="admin-actions">${btn('Recherche globale','A.globalSearch()')}${btn('Ajouter un élément','A.quickAdd()','p')}${btn('Actualiser','A.refresh()')}${btn('Exporter CSV','A.exportAll()')}${btn('Imprimer','A.printChooser()')}</div></section>
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">ENTREPRISE</span><h3>${esc(currentWorkspaceName)}</h3></div></div><p class="admin-description">Adresse de contact de l’entreprise, distincte des identifiants individuels.</p><form id="company-email-form"><label for="company-email">E-mail de l’entreprise</label><input id="company-email" name="email" type="email" value="${esc(currentWorkspaceCompanyEmail)}" required><div class="admin-actions"><button type="submit" class="b p">Enregistrer l’adresse</button></div></form><p id="company-email-message" class="auth-error" role="status"></p></section>
-<section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">COMPTES MEMBRES</span><h3>Gérer l’équipe</h3></div></div><p class="admin-description">Attribuez à chaque membre son adresse de connexion. Aucun e-mail n’est envoyé : communiquez le code d’activation au membre. Le code expire dans 7 jours et ne fonctionne qu’avec l’adresse attribuée.</p><form id="member-invite-form"><label for="member-email">Adresse e-mail individuelle</label><input id="member-email" name="email" type="email" autocomplete="off" placeholder="membre@entreprise.com" required><div class="admin-actions"><button type="submit" class="b p">Attribuer l’adresse et générer un code</button></div></form><p id="team-admin-message" class="auth-error" role="alert"></p><div id="member-invitation-output"></div><h4>Membres actifs</h4><div id="team-members-list" class="team-members-list">Chargement des membres…</div></section>
+<section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">COMPTES MEMBRES</span><h3>Gérer l’équipe</h3></div></div><p class="admin-description">Créez un compte individuel avec un mot de passe temporaire. Aucun e-mail n’est envoyé. Transmettez les identifiants au membre par un canal sûr ; il pourra changer son mot de passe dans Mon compte.</p><form id="member-create-form"><label for="member-email">Adresse e-mail individuelle</label><input id="member-email" name="email" type="email" autocomplete="off" placeholder="membre@entreprise.com" required><div class="admin-actions"><button type="submit" class="b p">Créer le compte du membre</button></div></form><p id="team-admin-message" class="auth-error" role="alert"></p><div id="member-account-output"></div><h4>Membres actifs</h4><div id="team-members-list" class="team-members-list">Chargement des membres…</div></section>
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">SAUVEGARDE</span><h3>Gestion des données</h3></div></div><p class="admin-description">${recordCount} élément(s) enregistré(s) dans Supabase · Dernière modification : ${esc(saved)}.</p><div class="admin-actions">${btn('Télécharger une sauvegarde','A.backup()','p')}${btn('Restaurer une sauvegarde','A.restore()')}${legacyImportAllowed&&db.meta.legacyImportAvailable?btn('Importer les données locales','A.importLegacy()'):''}</div></section>
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">COMPTE</span><h3>Session active</h3></div></div><p class="admin-description admin-account">${esc(activeUser.email||'Compte connecté')}</p><div class="admin-actions">${btn('Se déconnecter','A.logout()')}</div></section>
 <section class="card admin-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">ENVIRONNEMENT</span><h3>Informations de l’application</h3></div></div><p class="admin-description">Les données sont partagées entre les membres de cette entreprise.</p><div class="admin-status">Version : ${VERSION} · Espace : ${esc(currentWorkspaceName)} · Accès contrôlé par règles RLS</div></section></div>`}
+
+function renderAccount(){
+return head('Mon compte','Gérez vos identifiants personnels')+
+`<section class="card admin-card account-card"><div class="admin-card-heading"><div><span class="dashboard-eyebrow">CONNEXION INDIVIDUELLE</span><h3>Adresse e-mail</h3></div></div><p class="admin-description admin-account">${esc(activeUser&&activeUser.email||'Compte connecté')}</p><h3>Changer le mot de passe</h3><p class="admin-description">Utilisez un mot de passe personnel d’au moins 12 caractères.</p><form id="account-password-form"><label for="account-new-password">Nouveau mot de passe</label><input id="account-new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" required><label for="account-confirm-password">Confirmer le mot de passe</label><input id="account-confirm-password" name="confirmPassword" type="password" autocomplete="new-password" minlength="12" required><div class="admin-actions"><button type="submit" class="b p">Enregistrer le mot de passe</button></div></form><p id="account-password-message" class="auth-error" role="status"></p><div class="admin-actions">${btn('Se déconnecter','A.logout()')}</div></section>`;
+}
 
 function renderAuth(mode='login',message=''){
 authScreenMode=mode;
 const screen=$('#auth-screen');if(!screen)return;
 $('#app-shell').hidden=true;screen.hidden=false;
 const registering=mode==='register';
-screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">GESTION D’ENTREPRISE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">${registering?'NOUVEAU COMPTE':'ESPACE MEMBRE'}</span><h2>${registering?'Rejoignez votre équipe':'Bon retour'}</h2><p class="auth-description">${registering?'Utilisez l’adresse attribuée par l’admin et le code d’activation reçu.':'Connectez-vous pour retrouver les données partagées de votre entreprise.'}</p></div><form id="auth-form"><label for="auth-email">Adresse e-mail individuelle</label><input id="auth-email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.com" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" placeholder="${registering?'8 caractères minimum':'Votre mot de passe'}" minlength="8" required>${registering?'<small class="auth-hint">Utilisez au moins 8 caractères.</small>':''}<label for="auth-activation-code">Code d’activation ${registering?'':'(si attribué par l’admin)'}</label><input id="auth-activation-code" name="activationCode" type="text" inputmode="text" autocomplete="off" placeholder="Code fourni par l’admin" maxlength="32" pattern="[a-fA-F0-9]{32}"${registering?' required':''}><button class="b p" type="submit">${registering?'Créer mon compte':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà un compte ? Se connecter':'Pas encore de compte ? Créer un compte'}</button></div>`;
+screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">GESTION D’ENTREPRISE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">${registering?'NOUVEAU COMPTE':'ESPACE MEMBRE'}</span><h2>${registering?'Créer le compte admin':'Bon retour'}</h2><p class="auth-description">${registering?'Inscrivez-vous, puis renseignez les coordonnées de votre entreprise pour devenir son admin.':'Connectez-vous avec les identifiants fournis par l’admin de votre entreprise.'}</p></div><form id="auth-form"><label for="auth-email">Adresse e-mail individuelle</label><input id="auth-email" name="email" type="email" autocomplete="email" placeholder="vous@entreprise.com" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" placeholder="8 caractères minimum" minlength="8" required>${registering?'<small class="auth-hint">Aucun courriel de confirmation ne sera envoyé.</small>':''}<button class="b p" type="submit">${registering?'Créer mon compte admin':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà un compte ? Se connecter':'Créer le compte de l’admin'}</button></div>`;
 const form=$('#auth-form'),messageNode=$('#auth-message');
 if(message)messageNode.textContent=message;
 $('#auth-switch').addEventListener('click',()=>renderAuth(registering?'login':'register'));
 form.addEventListener('submit',async event=>{
-event.preventDefault();const button=form.querySelector('button[type="submit"]'),email=form.elements.email.value.trim().toLowerCase(),password=form.elements.password.value,activationCode=form.elements.activationCode.value.trim();
+event.preventDefault();const button=form.querySelector('button[type="submit"]'),email=form.elements.email.value.trim().toLowerCase(),password=form.elements.password.value;
 if(password.length<8){messageNode.textContent='Le mot de passe doit contenir au moins 8 caractères.';return}
-if(registering&&!activationCode){messageNode.textContent='Saisissez le code d’activation fourni par l’admin.';return}
-if(activationCode&&!/^[a-f0-9]{32}$/i.test(activationCode)){messageNode.textContent='Le code d’activation doit contenir 32 caractères hexadécimaux.';return}
 button.disabled=true;messageNode.textContent='';authFlowPending=true;
 let sessionCreated=false;
 try{
-if(registering){
-const codeHash=await hashInviteCode(activationCode),{data:validInvite,error:validationError}=await cloudClient.rpc('validate_erp_member_invite',{p_email:email,p_code_hash:codeHash});
-if(validationError)throw validationError;
-if(validInvite!==true)throw new Error('Cette adresse et ce code ne correspondent pas à une attribution valide. Demandez un nouveau code à l’admin.');
-}
 const result=registering?await cloudClient.auth.signUp({email,password}):await cloudClient.auth.signInWithPassword({email,password});
 if(result.error)throw result.error;
 if(registering&&!result.data.session){messageNode.textContent='Supabase exige encore une confirmation par e-mail. Désactivez « Confirm email » dans Supabase Auth, puis supprimez ce compte non confirmé dans Authentication > Users avant de recommencer.';return}
 sessionCreated=Boolean(result.data.session);
-if(activationCode){
-const codeHash=await hashInviteCode(activationCode),{error}=await cloudClient.rpc('claim_erp_member_invite',{p_code_hash:codeHash});
-if(error)throw error;
-}
 authFlowPending=false;
 await activateUser(result.data.user);
 }catch(error){
 authFlowPending=false;
 const detail=(error.message||'').toLowerCase();
 const friendlyMessage=registering&&(/already registered|already exists/.test(detail))
-?'Ce compte existe déjà. Connectez-vous avec son mot de passe et saisissez le code attribué par l’admin.'
+?'Ce compte existe déjà. Connectez-vous avec son adresse et son mot de passe.'
 :(error.message||'La connexion a échoué.');
 if(sessionCreated){const{error:logoutError}=await cloudClient.auth.signOut();messageNode.textContent=friendlyMessage+(logoutError?' · Déconnexion impossible : '+logoutError.message:'')}
 else messageNode.textContent=friendlyMessage;
 }
 finally{authFlowPending=false;button.disabled=false}
 });
+}
+
+function renderWorkspaceSetup(user,message=''){
+const screen=$('#auth-screen');$('#app-shell').hidden=true;screen.hidden=false;
+screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><span class="auth-kicker">CONFIGURATION INITIALE</span><h1>Nexus ERP</h1><p>Votre espace de gestion, simplement.</p></div></div><div class="auth-intro"><span class="auth-eyebrow">VOTRE ENTREPRISE</span><h2>Créer votre espace</h2><p class="auth-description">Renseignez le nom et l’adresse de contact de l’entreprise. Votre compte deviendra son compte admin.</p></div><form id="workspace-create-form"><label for="workspace-name">Nom de l’entreprise</label><input id="workspace-name" name="name" maxlength="120" placeholder="Nom de votre entreprise" required><label for="workspace-company-email">E-mail de contact de l’entreprise</label><input id="workspace-company-email" name="companyEmail" type="email" placeholder="contact@entreprise.com" required><label for="workspace-setup-code">Code sécurisé de configuration initiale</label><input id="workspace-setup-code" name="setupCode" type="password" autocomplete="off" minlength="32" required><small class="auth-hint">Ce code doit être configuré dans Supabase et ne doit pas être partagé ni publié.</small><button class="b p" type="submit">Créer l’entreprise</button></form><p id="workspace-message" class="auth-error" role="alert">${esc(message)}</p><button class="auth-switch" id="workspace-logout" type="button">Se déconnecter</button></div>`;
+const form=$('#workspace-create-form'),messageNode=$('#workspace-message');
+form.addEventListener('submit',async event=>{
+event.preventDefault();const button=form.querySelector('button[type="submit"]'),name=form.elements.name.value.trim(),companyEmail=form.elements.companyEmail.value.trim().toLowerCase(),setupCode=form.elements.setupCode.value;
+if(!name||!companyEmail||setupCode.length<32){messageNode.textContent='Saisissez le nom et l’adresse e-mail de l’entreprise ainsi qu’un code sécurisé valide (32 caractères minimum).';return}
+button.disabled=true;messageNode.textContent='';authFlowPending=true;
+try{
+const{error}=await cloudClient.functions.invoke('manage-member',{body:{action:'create-company',name,companyEmail,setupCode}});
+if(error)throw error;
+authFlowPending=false;await activateUser(user);
+}catch(error){authFlowPending=false;messageNode.textContent=await functionErrorMessage(error)}
+finally{authFlowPending=false;button.disabled=false}
+});
+$('#workspace-logout').addEventListener('click',async()=>{try{const{error}=await cloudClient.auth.signOut();if(error)messageNode.textContent=error.message}catch(error){messageNode.textContent=error.message}});
 }
 
 function showConfigurationError(message){
@@ -1199,7 +1232,14 @@ workspaceLoading=(async()=>{
 const{data:membership,error:membershipError}=await cloudClient.from('erp_memberships').select('workspace_id,role').eq('user_id',user.id).maybeSingle();
 if(activeUser?.id!==user.id)return;
 if(membershipError){renderAuth('login','Impossible de vérifier l’accès à l’entreprise. Vérifiez la configuration SQL Supabase : '+membershipError.message);return}
-if(!membership){currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';legacyImportAllowed=false;renderAuth('login','Ce compte n’est pas encore attribué à une entreprise. Demandez à l’admin votre adresse de connexion et votre code d’activation.');return}
+if(!membership){
+currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';legacyImportAllowed=false;
+const{data:setupStatus,error:setupStatusError}=await cloudClient.functions.invoke('manage-member',{body:{action:'setup-status'}});
+if(setupStatusError){renderAuth('login','Impossible de vérifier la configuration de l’entreprise : '+(await functionErrorMessage(setupStatusError)));return}
+if(setupStatus&&setupStatus.canCreateCompany===true)renderWorkspaceSetup(user);
+else renderAuth('login','Ce compte n’est pas attribué à l’entreprise. Demandez à l’admin de créer votre compte.');
+return;
+}
 const{data:workspace,error:workspaceError}=await cloudClient.from('erp_workspaces').select('id,name,company_email,payload').eq('id',membership.workspace_id).single();
 if(activeUser?.id!==user.id)return;
 if(workspaceError){renderAuth('login','Impossible de charger l’espace d’entreprise : '+workspaceError.message);return}
@@ -1236,7 +1276,7 @@ if(data.session)activateUser(data.session.user);else renderAuth('login');
 }
 
 /* ===== ROUTEUR ET RENDU CENTRAL ===== */
-const RENDER={dashboard:renderDashboard,crm:renderCRM,billing:renderBilling,stock:renderStock,hr:renderHR,acc:renderAcc,projects:renderProjects,docs:renderDocs,chat:renderChat,admin:renderAdmin};
+const RENDER={dashboard:renderDashboard,crm:renderCRM,billing:renderBilling,stock:renderStock,hr:renderHR,acc:renderAcc,projects:renderProjects,docs:renderDocs,chat:renderChat,account:renderAccount,admin:renderAdmin};
 const badges=()=>({billing:getAll('invoices').filter(i=>i.status==='en retard').length,stock:alerts().length,hr:getAll('leaves').filter(l=>l.status==='en attente').length,
 chat:currentRoute==='chat'?0:getAll('messages').filter(m=>m.author!==db.meta.user&&m.ts>db.meta.seenChat).length});
 function render(){
@@ -1245,6 +1285,7 @@ const q=document.activeElement&&document.activeElement.id==='q',pos=q?document.a
 closeModal();syncInvoices();
 const page=$('#page-content');page.classList.remove('page-enter');page.innerHTML=RENDER[currentRoute]();requestAnimationFrame(()=>page.classList.add('page-enter'));
 if(currentRoute==='admin'&&membershipRole==='admin'){A.bindAdmin();A.loadMembers()}
+if(currentRoute==='account')A.bindAccount();
 if(currentRoute==='chat'){db.meta.seenChat=Date.now();save()}
 const b=badges();
 const active=MODULES.find(m=>m.k===currentRoute)||MODULES[0],saved=db.meta.saved?new Date(db.meta.saved).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}):'';
