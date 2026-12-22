@@ -510,6 +510,7 @@ try{const savedFontSize=localStorage.getItem(FONT_KEY);if(savedFontSize!==null)s
 
 /* ===== ETAT ET COUCHE DONNEES (espace d’entreprise partagé via Supabase) ===== */
 let db,currentRoute='dashboard',cloudClient=null,activeUser=null,currentWorkspaceId=null,currentWorkspaceName='',currentWorkspaceCompanyEmail='',membershipRole='member',workspaceLoading=null,workspaceLoadingUserId=null,readyUserId=null,remoteSaveQueue=Promise.resolve(),appReady=false,authFlowPending=false,authScreenMode='login',syncStatus='idle',saveRevision=0,legacyImportAllowed=false;
+let messageChannel=null,remoteChatMessageIds=new Set();
 const ui={period:'all',q:'',f1:'',f2:'',tab:'',pid:'',chat:''};
 const emptyDb=()=>{const d={meta:{version:VERSION,saved:null,tenantId:'tenant-local',user:'Moi',seenChat:0,currency:'XOF',demoCleanupVersion:1}};COLS.forEach(c=>d[c]=[]);return d};
 function removeDemoData(d){
@@ -542,6 +543,7 @@ if(COLS.some(col=>db[col].length)){db.meta.legacyImportAvailable=false;legacyImp
 if(!activeUser||!cloudClient||!appReady)return;
 if(!currentWorkspaceId){notify('Espace d’entreprise introuvable : les changements ne sont pas synchronisés.');return}
 const userId=activeUser.id,workspaceId=currentWorkspaceId,payload=JSON.parse(JSON.stringify(db)),revision=++saveRevision;
+payload.messages=payload.messages.filter(message=>!remoteChatMessageIds.has(message.id));
 syncStatus='pending';updateSyncIndicator();
 remoteSaveQueue=remoteSaveQueue.then(async()=>{
 if(!activeUser||activeUser.id!==userId||currentWorkspaceId!==workspaceId)return;
@@ -549,6 +551,48 @@ const{error}=await cloudClient.from('erp_workspaces').update({payload:payload,up
 if(error)throw error;
 if(revision===saveRevision){syncStatus='synced';updateSyncIndicator()}
 }).catch(error=>{if(revision===saveRevision){syncStatus='error';updateSyncIndicator();console.error('Supabase workspace synchronization failed:',error);notify('Synchronisation impossible : '+error.message)}});
+}
+function stopMessageSync(){
+if(messageChannel&&cloudClient){const channel=messageChannel;messageChannel=null;cloudClient.removeChannel(channel).catch(error=>console.error('Supabase message channel cleanup failed:',error))}
+remoteChatMessageIds=new Set();
+}
+function normalizeRemoteMessage(record,workspaceId){
+if(!record||typeof record.id!=='string'||typeof record.author!=='string'||typeof record.content!=='string'||typeof record.link!=='string')throw new Error('Un message reçu depuis Supabase est invalide.');
+const ts=Number(record.ts);
+if(!Number.isSafeInteger(ts))throw new Error('La date d’un message reçu depuis Supabase est invalide.');
+return{id:record.id,tenantId:workspaceId,author:record.author,text:record.content,link:record.link,ts};
+}
+function mergeRemoteMessages(records,workspaceId){
+const messagesById=new Map(db.messages.map(message=>[message.id,message]));
+records.forEach(record=>{const message=normalizeRemoteMessage(record,workspaceId);messagesById.set(message.id,message);remoteChatMessageIds.add(message.id)});
+db.messages=Array.from(messagesById.values()).sort((a,b)=>(Number(a.ts)||0)-(Number(b.ts)||0));
+}
+function subscribeToWorkspaceMessages(workspaceId){
+if(messageChannel&&cloudClient){const previous=messageChannel;messageChannel=null;cloudClient.removeChannel(previous).catch(error=>console.error('Supabase message channel cleanup failed:',error))}
+messageChannel=cloudClient.channel('erp-messages:'+workspaceId)
+.on('postgres_changes',{event:'INSERT',schema:'public',table:'erp_messages',filter:'workspace_id=eq.'+workspaceId},payload=>{
+if(!appReady||currentWorkspaceId!==workspaceId||!db)return;
+try{
+const message=normalizeRemoteMessage(payload.new,workspaceId);
+remoteChatMessageIds.add(message.id);
+if(!db.messages.some(existing=>existing.id===message.id))db.messages.push(message);
+db.messages.sort((a,b)=>(Number(a.ts)||0)-(Number(b.ts)||0));
+if(currentRoute==='chat')refreshChatMessages();
+}catch(error){console.error('Invalid Supabase realtime message:',error);notify(error.message)}
+})
+.subscribe(status=>{
+if(status==='SUBSCRIBED'){
+cloudClient.from('erp_messages').select('id,author,content,link,ts').eq('workspace_id',workspaceId).order('ts',{ascending:true}).then(({data,error})=>{
+if(!appReady||currentWorkspaceId!==workspaceId||!db)return;
+if(error){console.error('Supabase message catch-up failed:',error);notify('Impossible de vérifier les derniers messages : '+error.message);return}
+if(!Array.isArray(data)){notify('La liste des messages Supabase est invalide.');return}
+const previousCount=db.messages.length;
+try{mergeRemoteMessages(data,workspaceId)}catch(error){console.error('Invalid Supabase catch-up message:',error);notify(error.message);return}
+if(currentRoute==='chat'&&db.messages.length>previousCount)refreshChatMessages();
+}).catch(error=>{console.error('Supabase message catch-up failed:',error);notify('Impossible de vérifier les derniers messages : '+error.message)});
+}
+if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'){console.error('Supabase message subscription failed:',status);notify('La réception en direct des messages est interrompue. Rechargez la page ou vérifiez la configuration Realtime.')}
+});
 }
 const getAll=c=>db[c].filter(r=>r.tenantId===db.meta.tenantId); /* filtrage tenant systématique */
 const getById=(c,id)=>db[c].find(r=>r.id===id);
@@ -1137,12 +1181,36 @@ return head('Documents','Bibliothèque de métadonnées',search()+sel('f1',SCHEM
 table([['Nom',d=>esc(d.name)],['Catégorie',d=>esc(d.cat)],['Tag',d=>esc(d.tag)],['Date',d=>dateFR(d.date)],['Entité liée',d=>d.link?btn(linkName(d.link),`A.openEntity('${d.link.split(':')[0]}','${d.link.split(':')[1]}')`):esc(linkName(d.link))],['Version',d=>'v'+d.version]],rows,d=>btn('Nouvelle version',`A.ver('${d.id}')`)+crud('docs',d.id))}
 A.ver=id=>{update('docs',id,{version:getById('docs',id).version+1,date:today()});render()};
 
-function renderChat(){
+function chatMessagesMarkup(){
 const ms=sortBy(getAll('messages').filter(m=>!ui.chat||m.link===ui.chat),'ts');
+return ms.length?ms.map(m=>`<div class="msg"><b>${esc(m.author)}</b> <span class="mu">${new Date(m.ts).toLocaleString('fr-FR')}</span> ${m.link?btn(linkName(m.link),`A.openEntity('${m.link.split(':')[0]}','${m.link.split(':')[1]}')`):''}<br>${esc(m.text)}</div>`).join(''):'<p class="mu">Aucun message dans ce fil.</p>';
+}
+function refreshChatMessages(){const messages=$('#chat-messages');if(messages)messages.innerHTML=chatMessagesMarkup()}
+function renderChat(){
 const th=`<select aria-label="Fil de discussion" onchange="A.f('chat',this.value)"><option value="">Fil global (tout)</option>${linkOpts().map(o=>`<option value="${esc(o.id)}"${o.id===ui.chat?' selected':''}>${esc(o.l)}</option>`).join('')}</select>`;
-return head('Communication','Messages internes',th)+`<div class="card">${ms.length?ms.map(m=>`<div class="msg"><b>${esc(m.author)}</b> <span class="mu">${new Date(m.ts).toLocaleString('fr-FR')}</span> ${m.link?btn(linkName(m.link),`A.openEntity('${m.link.split(':')[0]}','${m.link.split(':')[1]}')`):''}<br>${esc(m.text)}</div>`).join(''):'<p class="mu">Aucun message dans ce fil.</p>'}
+return head('Communication','Messages internes',th)+`<div class="card"><div id="chat-messages">${chatMessagesMarkup()}</div>
 <form onsubmit="return A.post(this)"><label for="mt">Nouveau message</label><textarea id="mt" name="t" rows="2" required></textarea><div class="ra"><button class="b p">Envoyer</button></div></form></div>`}
-A.post=f=>{const t=f.t.value.trim();if(!t)return false;insert('messages',{author:db.meta.user,text:t,link:ui.chat,ts:Date.now()});db.meta.seenChat=Date.now();render();return false};
+A.post=f=>{
+const text=f.t.value.trim();if(!text)return false;
+if(!appReady||!currentWorkspaceId||!activeUser||!cloudClient)return notify('Impossible d’envoyer le message : aucun espace d’entreprise actif.'),false;
+if(text.length>4000)return notify('Le message ne peut pas dépasser 4 000 caractères.'),false;
+const workspaceId=currentWorkspaceId,userId=activeUser.id,message={id:uid(),tenantId:workspaceId,author:activeUser.email||'Utilisateur',text,link:ui.chat,ts:Date.now()},submit=f.querySelector('button[type="submit"]');
+if(submit)submit.disabled=true;
+cloudClient.from('erp_messages').insert({id:message.id,workspace_id:workspaceId,author:message.author,content:message.text,link:message.link,ts:message.ts})
+.then(({error})=>{
+if(error)throw error;
+if(activeUser?.id!==userId||currentWorkspaceId!==workspaceId||!db)return;
+remoteChatMessageIds.add(message.id);
+if(!db.messages.some(existing=>existing.id===message.id))db.messages.push(message);
+if(currentRoute==='chat'){
+db.meta.seenChat=Date.now();refreshChatMessages();
+const input=$('#mt');if(input)input.value='';
+}
+})
+.catch(error=>{console.error('Supabase message send failed:',error);notify('Message non envoyé : '+error.message)})
+.finally(()=>{if(submit&&submit.isConnected)submit.disabled=false});
+return false;
+};
 
 function renderAdmin(){
 if(membershipRole!=='admin')return '<section class="card admin-card"><h2>Accès réservé à l’admin de l’entreprise.</h2></section>';
@@ -1235,6 +1303,7 @@ function updateSyncIndicator(){const label=$('#sync-label');if(label)label.textC
 async function activateUser(user){
 if(!user||readyUserId===user.id)return;
 if(workspaceLoading&&workspaceLoadingUserId===user.id)return workspaceLoading;
+if(activeUser&&activeUser.id!==user.id)stopMessageSync();
 activeUser=user;appReady=false;readyUserId=null;syncStatus='idle';$('#app-shell').hidden=true;workspaceLoadingUserId=user.id;
 workspaceLoading=(async()=>{
 const{data:membership,error:membershipError}=await cloudClient.from('erp_memberships').select('workspace_id,role').eq('user_id',user.id).maybeSingle();
@@ -1263,8 +1332,14 @@ currentWorkspaceId=workspace.id;currentWorkspaceName=workspace.name;currentWorks
 legacyImportAllowed=false;
 db.meta.tenantId=workspace.id;db.meta.user=user.email||'Utilisateur';db.meta.workspaceName=workspace.name;
 COLS.forEach(col=>db[col].forEach(record=>{record.tenantId=workspace.id}));
+const{data:remoteMessages,error:remoteMessagesError}=await cloudClient.from('erp_messages').select('id,author,content,link,ts').eq('workspace_id',workspace.id).order('ts',{ascending:true});
+if(activeUser?.id!==user.id)return;
+if(remoteMessagesError){renderAuth('login','Impossible de charger les messages partagés : '+remoteMessagesError.message+'. Vérifiez que supabase-messaging-migration.sql a été exécuté dans Supabase.');return}
+if(!Array.isArray(remoteMessages)){renderAuth('login','La liste des messages Supabase est invalide. Vérifiez la migration de Communication.');return}
+try{remoteChatMessageIds=new Set();mergeRemoteMessages(remoteMessages,workspace.id)}
+catch(error){renderAuth('login','Impossible de lire les messages partagés : '+error.message);return}
 appCurrency=db.meta.currency;
-readyUserId=user.id;appReady=true;$('#auth-screen').hidden=true;$('#app-shell').hidden=false;render();
+readyUserId=user.id;appReady=true;$('#auth-screen').hidden=true;$('#app-shell').hidden=false;render();subscribeToWorkspaceMessages(workspace.id);
 if(isEmptyWorkspace)save();
 })();
 try{await workspaceLoading}
@@ -1277,7 +1352,7 @@ const url=window.NEXUS_SUPABASE_URL,key=window.NEXUS_SUPABASE_ANON_KEY;
 if(!url||!key||url.includes('YOUR-PROJECT')||key.includes('YOUR-ANON-KEY'))return showConfigurationError('Supabase n’est pas encore configuré.');
 if(!window.supabase||typeof window.supabase.createClient!=='function')return showConfigurationError('La bibliothèque Supabase ne peut pas être chargée. Vérifiez votre connexion Internet.');
 try{cloudClient=window.supabase.createClient(url,key)}catch(error){return showConfigurationError('La configuration Supabase est invalide : '+error.message)}
-cloudClient.auth.onAuthStateChange((_event,session)=>{setTimeout(()=>{if(session){if(!authFlowPending)activateUser(session.user)}else if(activeUser){activeUser=null;currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';readyUserId=null;appReady=false;authFlowPending=false;syncStatus='idle';legacyImportAllowed=false;db=null;$('#app-shell').hidden=true;renderAuth('login')}},0)});
+cloudClient.auth.onAuthStateChange((_event,session)=>{setTimeout(()=>{if(session){if(!authFlowPending)activateUser(session.user)}else if(activeUser){stopMessageSync();activeUser=null;currentWorkspaceId=null;currentWorkspaceName='';currentWorkspaceCompanyEmail='';membershipRole='member';readyUserId=null;appReady=false;authFlowPending=false;syncStatus='idle';legacyImportAllowed=false;db=null;$('#app-shell').hidden=true;renderAuth('login')}},0)});
 cloudClient.auth.getSession().then(({data,error})=>{
 if(error){renderAuth('login','Erreur de session : '+error.message);return}
 if(data.session)activateUser(data.session.user);else renderAuth('login');
