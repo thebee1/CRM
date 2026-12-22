@@ -495,7 +495,9 @@ if(response&&typeof response.json==='function'){
 try{const body=await response.json();if(body&&typeof body.error==='string')return body.error}
 catch(parseError){return(error.message||'La fonction serveur a renvoyé une réponse invalide.')+' · '+parseError.message}
 }
-return error&&error.message?error.message:'La fonction serveur a échoué sans fournir de détail.';
+const message=error&&error.message?error.message:'La fonction serveur a échoué sans fournir de détail.';
+if(/failed to send a request to the edge function/i.test(message))return'Impossible de joindre l’Edge Function manage-member. Vérifiez qu’elle est déployée dans le même projet Supabase que supabase-config.js et que l’origine https://thebee1.github.io est autorisée. Détail : '+message;
+return message;
 }
 function setTheme(theme,persist=false){document.documentElement.dataset.theme=theme;if(persist)try{localStorage.setItem(THEME_KEY,theme)}catch(e){notify('Le thème est appliqué, mais sa préférence n’a pas pu être sauvegardée.')}}
 try{const savedTheme=localStorage.getItem(THEME_KEY);if(savedTheme==='light'||savedTheme==='dark')setTheme(savedTheme)}catch(e){notify('La préférence de thème n’a pas pu être lue.')}
@@ -1175,7 +1177,8 @@ if(registering&&(!companyName||companyName.length>120)){messageNode.textContent=
 button.disabled=true;messageNode.textContent='';authFlowPending=true;
 let sessionCreated=false;
 try{
-const result=registering?await cloudClient.auth.signUp({email,password,options:{data:{company_name:companyName}}}):await cloudClient.auth.signInWithPassword({email,password});
+const emailRedirectTo=window.location.origin==='null'?undefined:window.location.origin+window.location.pathname;
+const result=registering?await cloudClient.auth.signUp({email,password,options:{data:{company_name:companyName},emailRedirectTo}}):await cloudClient.auth.signInWithPassword({email,password});
 if(result.error)throw result.error;
 if(registering&&!result.data.session){authFlowPending=false;renderAuth('login',`Compte créé. Confirmez votre adresse avec le lien envoyé à ${email}, puis connectez-vous pour créer l’espace de votre entreprise.`);return}
 sessionCreated=Boolean(result.data.session);
