@@ -434,7 +434,7 @@ input,select,textarea,.b{font-size:16px}
 <script>
 'use strict';
 /* ===== CONSTANTES ===== */
-const LEGACY_KEY='nexus_erp_db_v1',THEME_KEY='nexus_erp_theme_v1',FONT_KEY='nexus_erp_font_size_v1',VERSION=1;
+const APP_REDIRECT_URL='https://thebee1.github.io/CRM/',LEGACY_KEY='nexus_erp_db_v1',THEME_KEY='nexus_erp_theme_v1',FONT_KEY='nexus_erp_font_size_v1',VERSION=1;
 const MODULES=[
 {k:'dashboard',l:'Tableau de bord',s:'Vue d\'ensemble'},{k:'crm',l:'CRM',s:'Contacts et pipeline'},
 {k:'billing',l:'Facturation',s:'Devis et factures'},{k:'stock',l:'Stock',s:'Produits et mouvements'},
@@ -1090,17 +1090,28 @@ authScreenMode=mode;
 const screen=$('#auth-screen');if(!screen)return;
 $('#app-shell').hidden=true;screen.hidden=false;
 const registering=mode==='register';
-screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><h1>Nexus ERP</h1><p>Gestion d’entreprise en ligne</p></div></div><h2>${registering?'Créer un compte':'Connexion'}</h2><p class="auth-description">${registering?'Créez votre compte, puis créez une entreprise ou rejoignez-en une avec un code.':'Connectez-vous pour accéder aux données de votre entreprise.'}</p><form id="auth-form"><label for="auth-email">Adresse e-mail</label><input id="auth-email" name="email" type="email" autocomplete="email" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" minlength="8" required><button class="b p" type="submit">${registering?'Créer mon compte':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà inscrit ? Se connecter':'Pas encore de compte ? S’inscrire'}</button></div>`;
+screen.innerHTML=`<div class="auth-card"><div class="auth-brand"><img src="logo.jpeg" alt="Logo IntelligenZ"><div><h1>Nexus ERP</h1><p>Gestion d’entreprise en ligne</p></div></div><h2>${registering?'Créer un compte':'Connexion'}</h2><p class="auth-description">${registering?'Créez votre compte, puis créez une entreprise ou rejoignez-en une avec un code.':'Connectez-vous pour accéder aux données de votre entreprise.'}</p><form id="auth-form"><label for="auth-email">Adresse e-mail</label><input id="auth-email" name="email" type="email" autocomplete="email" required><label for="auth-password">Mot de passe</label><input id="auth-password" name="password" type="password" autocomplete="${registering?'new-password':'current-password'}" minlength="8" required><button class="b p" type="submit">${registering?'Créer mon compte':'Se connecter'}</button></form><p id="auth-message" class="auth-error" role="alert"></p><button class="auth-switch" id="auth-resend" type="button">Renvoyer l’e-mail de confirmation</button><button class="auth-switch" id="auth-switch" type="button">${registering?'Déjà inscrit ? Se connecter':'Pas encore de compte ? S’inscrire'}</button></div>`;
 const form=$('#auth-form'),messageNode=$('#auth-message');
 if(message)messageNode.textContent=message;
 $('#auth-switch').addEventListener('click',()=>renderAuth(registering?'login':'register'));
+$('#auth-resend').addEventListener('click',async event=>{
+const button=event.currentTarget,email=form.elements.email.value.trim().toLowerCase();
+if(!email){messageNode.textContent='Saisissez votre adresse e-mail pour recevoir un nouveau lien.';return}
+button.disabled=true;messageNode.textContent='';
+try{
+const{error}=await cloudClient.auth.resend({type:'signup',email,options:{emailRedirectTo:APP_REDIRECT_URL}});
+if(error)throw error;
+messageNode.textContent='Si cette adresse possède un compte non confirmé, un nouveau lien vient d’être envoyé. Vérifiez aussi vos courriers indésirables.';
+}catch(error){messageNode.textContent='Impossible de renvoyer le lien : '+error.message}
+finally{button.disabled=false}
+});
 form.addEventListener('submit',async event=>{
 event.preventDefault();const button=form.querySelector('button[type="submit"]'),email=form.elements.email.value.trim().toLowerCase(),password=form.elements.password.value;
 if(password.length<8){messageNode.textContent='Le mot de passe doit contenir au moins 8 caractères.';return}
 button.disabled=true;messageNode.textContent='';
 try{
 const result=registering
-?await cloudClient.auth.signUp({email,password,options:{emailRedirectTo:window.location.href.split('#')[0]}})
+?await cloudClient.auth.signUp({email,password,options:{emailRedirectTo:APP_REDIRECT_URL}})
 :await cloudClient.auth.signInWithPassword({email,password});
 if(result.error)throw result.error;
 if(registering&&!result.data.session)messageNode.textContent='Compte créé. Confirmez votre adresse depuis le lien envoyé par e-mail, puis connectez-vous.';
